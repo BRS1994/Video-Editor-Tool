@@ -248,3 +248,24 @@ def format_file_size(size_bytes: int) -> str:
             return f"{size_bytes:.1f} {unit}"
         size_bytes /= 1024.0
     return f"{size_bytes:.1f} TB"
+
+
+def test_ffmpeg_functionality():
+    """Test if FFmpeg is working properly for video operations"""
+    try:
+        import subprocess
+        
+        # Test basic FFmpeg functionality
+        result = subprocess.run(['ffmpeg', '-version'], capture_output=True, text=True)
+        if result.returncode != 0:
+            return False, "FFmpeg not found or not working"
+        
+        # Test if FFmpeg can handle video operations
+        result = subprocess.run(['ffmpeg', '-f', 'lavfi', '-i', 'testsrc=duration=1:size=320x240:rate=1', '-f', 'null', '-'], capture_output=True, text=True)
+        if result.returncode != 0:
+            return False, "FFmpeg cannot process video"
+        
+        return True, "FFmpeg is working properly"
+        
+    except Exception as e:
+        return False, f"FFmpeg test failed: {str(e)}"

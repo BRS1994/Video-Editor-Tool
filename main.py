@@ -2,7 +2,6 @@
 """
 Video Editor Tool - Main Application Entry Point
 """
-
 import sys
 import os
 import tkinter as tk
@@ -10,12 +9,15 @@ from tkinter import messagebox
 from pathlib import Path
 
 # Add the src directory to the Python path
-sys.path.insert(0, str(Path(__file__).parent / "src"))
+SRC_PATH = (Path(__file__).parent / "src").resolve()
+if str(SRC_PATH) not in sys.path:
+    sys.path.insert(0, str(SRC_PATH))
 
 try:
-    from gui.main_window import MainWindow
-    from utils.config import Config
-    from utils.file_utils import check_dependencies
+
+    from src.gui.main_window import MainWindow
+    from src.utils.config import Config
+    from src.utils.file_utils import check_dependencies
 except ImportError as e:
     print(f"Error importing modules: {e}")
     print("Please ensure all dependencies are installed: pip install -r requirements.txt")

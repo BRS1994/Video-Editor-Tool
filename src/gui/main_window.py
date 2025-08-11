@@ -7,11 +7,11 @@ from tkinter import ttk, messagebox, filedialog
 from typing import Optional
 import threading
 
-from .timeline import Timeline
-from .preview import Preview
-from .controls import Controls
-from ..utils.file_utils import select_video_file, select_save_file
-from ..utils.config import Config
+from src.gui.timeline import Timeline
+from src.gui.preview import Preview
+from src.gui.controls import Controls
+from src.utils.file_utils import select_video_file, select_save_file
+from src.utils.config import Config
 
 
 class MainWindow:
@@ -29,6 +29,7 @@ class MainWindow:
         self.config = config
         self.current_project = None
         self.is_playing = False
+        self.clipboard = None  # For copy/paste operations
         
         self.setup_ui()
         self.create_menu()
@@ -42,6 +43,7 @@ class MainWindow:
         self.root.bind('<Control-s>', self.save_project)
         self.root.bind('<Control-e>', self.export_video)
         self.root.bind('<Control-q>', self.on_closing)
+        self.root.bind('<Control-x>', self.cut_at_current_frame)  # Quick cut shortcut
     
     def setup_ui(self):
         """Setup the main UI layout"""
@@ -110,6 +112,7 @@ class MainWindow:
         # Help menu
         help_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Help", menu=help_menu)
+        help_menu.add_command(label="Test FFmpeg", command=self.test_ffmpeg)
         help_menu.add_command(label="User Guide", command=self.show_user_guide)
         help_menu.add_command(label="About", command=self.show_about)
     
@@ -138,6 +141,7 @@ class MainWindow:
         ttk.Button(toolbar, text="Cut", command=self.cut_clip).pack(side="left", padx=2)
         ttk.Button(toolbar, text="Split", command=self.split_clip).pack(side="left", padx=2)
         ttk.Button(toolbar, text="Delete", command=self.delete_clip).pack(side="left", padx=2)
+        ttk.Button(toolbar, text="Quick Cut", command=self.cut_at_current_frame).pack(side="left", padx=2)
     
     def create_main_content(self):
         """Create the main content area"""
@@ -162,6 +166,9 @@ class MainWindow:
         
         self.controls = Controls(controls_frame, self.config)
         self.controls.pack(fill="y", expand=True)
+        
+        # Connect controls to preview
+        self.controls.set_preview(self.preview)
         
         # Timeline area
         timeline_frame = ttk.LabelFrame(self.root, text="Timeline")
@@ -207,15 +214,105 @@ class MainWindow:
     
     def export_video(self, event=None):
         """Export the edited video"""
-        if not self.current_project:
-            messagebox.showwarning("Warning", "No project to export")
+        if not self.preview or not self.preview.current_video:
+            messagebox.showwarning("Warning", "No video loaded")
             return
         
-        file_path = select_save_file(self.root)
-        if file_path:
-            # TODO: Implement video export
-            self.update_status("Exporting video...")
-            messagebox.showinfo("Info", "Video exported successfully")
+        # Get export settings from controls
+        format = self.controls.export_format.get()
+        resolution = self.controls.resolution.get()
+        bitrate = self.controls.bitrate.get()
+        
+        # Get output file path
+        from tkinter import filedialog
+        output_path = filedialog.asksaveasfilename(
+            title="Export Video",
+            defaultextension=f".{format.lower()}",
+            filetypes=[(f"{format.upper()} files", f"*.{format.lower()}"), ("All files", "*.*")]
+        )
+        
+        if not output_path:
+            return
+        
+        # Get effects from preview
+        effects = self.preview.get_effects()
+        
+        # Process video with effects
+        from src.core.video_processor import VideoProcessor
+        processor = VideoProcessor()
+        
+        # Show progress dialog
+        progress_window = tk.Toplevel(self.root)
+        progress_window.title("Exporting Video")
+        progress_window.geometry("400x200")
+        progress_window.transient(self.root)
+        progress_window.grab_set()
+        
+        # Progress info
+        info_label = ttk.Label(progress_window, text="Processing video with effects...")
+        info_label.pack(pady=20)
+        
+        progress_label = ttk.Label(progress_window, text="")
+        progress_label.pack(pady=5)
+        
+        progress_bar = ttk.Progressbar(progress_window, mode='indeterminate')
+        progress_bar.pack(fill="x", padx=20, pady=10)
+        progress_bar.start()
+        
+        def process_video():
+            try:
+                # First process with effects
+                temp_output = output_path.replace(f".{format.lower()}", "_temp.mp4")
+                
+                # Process video with effects
+                success = processor.process_video_with_effects(
+                    self.preview.current_video, 
+                    effects, 
+                    temp_output
+                )
+                
+                if not success:
+                    progress_window.destroy()
+                    messagebox.showerror("Error", "Failed to process video with effects")
+                    return
+                
+                # Update progress
+                progress_window.after(0, lambda: info_label.config(text="Applying export settings..."))
+                progress_window.after(0, lambda: progress_label.config(text="Resolution: " + resolution))
+                
+                # Then apply export settings (resolution, bitrate, format)
+                final_success = processor.export_video(
+                    temp_output,
+                    output_path,
+                    format=format.lower(),
+                    resolution=resolution.lower(),
+                    bitrate=bitrate.lower()
+                )
+                
+                # Clean up temp file
+                try:
+                    import os
+                    if os.path.exists(temp_output):
+                        os.remove(temp_output)
+                except:
+                    pass
+                
+                progress_window.destroy()
+                
+                if final_success:
+                    messagebox.showinfo("Success", f"Video exported successfully to:\n{output_path}")
+                    self.update_status(f"Video exported: {output_path}")
+                else:
+                    messagebox.showerror("Error", "Failed to export video with settings")
+                    
+            except Exception as e:
+                progress_window.destroy()
+                messagebox.showerror("Error", f"Export failed: {str(e)}")
+        
+        # Run processing in background thread
+        import threading
+        thread = threading.Thread(target=process_video, daemon=True)
+        thread.start()
     
     def toggle_playback(self):
         """Toggle video playback"""
@@ -238,28 +335,228 @@ class MainWindow:
     
     def cut_clip(self, event=None):
         """Cut selected clip"""
-        # TODO: Implement cut functionality
-        pass
+        if not self.current_project:
+            messagebox.showwarning("Warning", "No video loaded")
+            return
+        
+        # Get current position from preview
+        current_frame = self.preview.current_frame
+        total_frames = self.preview.total_frames
+        fps = self.preview.fps
+        
+        # Calculate time in seconds
+        current_time = current_frame / fps
+        total_time = total_frames / fps
+        
+        # Ask user for cut points
+        from tkinter import simpledialog
+        
+        # Get start time
+        start_time = simpledialog.askfloat(
+            "Cut Video", 
+            f"Enter start time (seconds, 0-{total_time:.1f}):\nCurrent position: {current_time:.1f}s",
+            initialvalue=0.0,
+            minvalue=0.0,
+            maxvalue=total_time
+        )
+        
+        if start_time is None:
+            return
+        
+        # Get end time
+        end_time = simpledialog.askfloat(
+            "Cut Video", 
+            f"Enter end time (seconds, {start_time:.1f}-{total_time:.1f}):\nCurrent position: {current_time:.1f}s",
+            initialvalue=min(current_time, total_time),
+            minvalue=start_time,
+            maxvalue=total_time
+        )
+        
+        if end_time is None:
+            return
+        
+        # Validate cut points
+        if start_time >= end_time:
+            messagebox.showerror("Error", "Start time must be less than end time")
+            return
+        
+        if start_time == 0 and end_time >= total_time:
+            messagebox.showinfo("Info", "Cut range covers entire video. Nothing to cut.")
+            return
+        
+        # Get output file path
+        from tkinter import filedialog
+        output_path = filedialog.asksaveasfilename(
+            title="Save Cut Video",
+            defaultextension=".mp4",
+            filetypes=[("MP4 files", "*.mp4"), ("All files", "*.*")]
+        )
+        
+        if not output_path:
+            return
+        
+        # Process the cut
+        from src.core.video_processor import VideoProcessor
+        processor = VideoProcessor()
+        
+        # Show progress dialog
+        progress_window = tk.Toplevel(self.root)
+        progress_window.title("Cutting Video")
+        progress_window.geometry("400x200")
+        progress_window.transient(self.root)
+        progress_window.grab_set()
+        
+        # Center the progress window
+        progress_window.update_idletasks()
+        x = (progress_window.winfo_screenwidth() // 2) - (400 // 2)
+        y = (progress_window.winfo_screenheight() // 2) - (200 // 2)
+        progress_window.geometry(f"400x200+{x}+{y}")
+        
+        ttk.Label(progress_window, text=f"Cutting video from {start_time:.1f}s to {end_time:.1f}s...").pack(pady=20)
+        ttk.Label(progress_window, text="This may take a few moments depending on video size.").pack(pady=5)
+        
+        progress_bar = ttk.Progressbar(progress_window, mode='indeterminate')
+        progress_bar.pack(fill="x", padx=20, pady=10)
+        progress_bar.start()
+        
+        def process_cut():
+            try:
+                success = processor.cut_video(self.current_project, output_path, start_time, end_time)
+                progress_window.destroy()
+                
+                if success:
+                    messagebox.showinfo("Success", f"Video cut successfully!\n\nSaved to:\n{output_path}\n\nDuration: {end_time - start_time:.1f} seconds")
+                    self.update_status(f"Cut video saved: {output_path}")
+                else:
+                    messagebox.showerror("Error", "Failed to cut video. Please check:\n\n1. FFmpeg is installed and in PATH\n2. Video file is not corrupted\n3. You have write permissions to the output location")
+                    
+            except Exception as e:
+                progress_window.destroy()
+                messagebox.showerror("Error", f"Cut failed: {str(e)}\n\nPlease ensure FFmpeg is installed and the video file is valid.")
+        
+        # Run processing in background thread
+        import threading
+        thread = threading.Thread(target=process_cut, daemon=True)
+        thread.start()
     
     def copy_clip(self, event=None):
         """Copy selected clip"""
-        # TODO: Implement copy functionality
-        pass
+        if not self.current_project:
+            messagebox.showwarning("Warning", "No video loaded")
+            return
+        
+        # Get current selection from timeline
+        selection = self.timeline.get_selection()
+        if selection:
+            self.clipboard = selection.copy()
+            self.update_status("Clip copied to clipboard")
+        else:
+            messagebox.showinfo("Info", "No clip selected")
     
     def paste_clip(self, event=None):
         """Paste clip at current position"""
-        # TODO: Implement paste functionality
-        pass
+        if not self.clipboard:
+            messagebox.showinfo("Info", "No clip in clipboard")
+            return
+        
+        current_frame = self.preview.current_frame
+        self.timeline.paste_clip(self.clipboard, current_frame)
+        self.update_status("Clip pasted")
     
-    def split_clip(self):
+    def split_clip(self, event=None):
         """Split clip at current position"""
-        # TODO: Implement split functionality
-        pass
+        if not self.current_project:
+            messagebox.showwarning("Warning", "No video loaded")
+            return
+        
+        # Get current position from preview
+        current_frame = self.preview.current_frame
+        total_frames = self.preview.total_frames
+        fps = self.preview.fps
+        
+        # Calculate time in seconds
+        current_time = current_frame / fps
+        total_time = total_frames / fps
+        
+        # Ask user for split points
+        from tkinter import simpledialog
+        
+        # Get split points
+        split_points_str = simpledialog.askstring(
+            "Split Video", 
+            f"Enter split points (seconds, comma-separated, 0-{total_time:.1f}):\nCurrent position: {current_time:.1f}s",
+            initialvalue=f"{current_time:.1f}"
+        )
+        
+        if not split_points_str:
+            return
+        
+        try:
+            # Parse split points
+            split_points = [float(x.strip()) for x in split_points_str.split(',')]
+            split_points = [x for x in split_points if 0 <= x <= total_time]
+            
+            if not split_points:
+                messagebox.showerror("Error", "No valid split points provided")
+                return
+                
+        except ValueError:
+            messagebox.showerror("Error", "Invalid split points format")
+            return
+        
+        # Get output directory
+        from tkinter import filedialog
+        output_dir = filedialog.askdirectory(title="Select Output Directory for Split Files")
+        
+        if not output_dir:
+            return
+        
+        # Process the split
+        from src.core.video_processor import VideoProcessor
+        processor = VideoProcessor()
+        
+        # Show progress dialog
+        progress_window = tk.Toplevel(self.root)
+        progress_window.title("Splitting Video")
+        progress_window.geometry("300x150")
+        progress_window.transient(self.root)
+        progress_window.grab_set()
+        
+        ttk.Label(progress_window, text=f"Splitting video at {len(split_points)} points...").pack(pady=20)
+        progress_bar = ttk.Progressbar(progress_window, mode='indeterminate')
+        progress_bar.pack(fill="x", padx=20, pady=10)
+        progress_bar.start()
+        
+        def process_split():
+            try:
+                output_files = processor.split_video(self.current_project, output_dir, split_points)
+                progress_window.destroy()
+                
+                if output_files:
+                    messagebox.showinfo("Success", f"Video split into {len(output_files)} files:\n" + "\n".join(output_files))
+                    self.update_status(f"Split video into {len(output_files)} files")
+                else:
+                    messagebox.showerror("Error", "Failed to split video")
+                    
+            except Exception as e:
+                progress_window.destroy()
+                messagebox.showerror("Error", f"Split failed: {str(e)}")
+        
+        # Run processing in background thread
+        import threading
+        thread = threading.Thread(target=process_split, daemon=True)
+        thread.start()
     
     def delete_clip(self):
         """Delete selected clip"""
-        # TODO: Implement delete functionality
-        pass
+        if not self.current_project:
+            messagebox.showwarning("Warning", "No video loaded")
+            return
+        
+        if self.timeline.delete_selected():
+            self.update_status("Clip deleted")
+        else:
+            messagebox.showinfo("Info", "No clip selected")
     
     def undo(self, event=None):
         """Undo last action"""
@@ -308,6 +605,17 @@ class MainWindow:
         # TODO: Implement transitions panel
         pass
     
+    def test_ffmpeg(self):
+        """Test FFmpeg functionality"""
+        from src.utils.file_utils import test_ffmpeg_functionality
+        
+        success, message = test_ffmpeg_functionality()
+        
+        if success:
+            messagebox.showinfo("FFmpeg Test", f"✅ {message}\n\nCut functionality should work properly.")
+        else:
+            messagebox.showerror("FFmpeg Test", f"❌ {message}\n\nPlease install FFmpeg to use cut functionality.\n\nDownload from: https://ffmpeg.org/download.html")
+    
     def show_user_guide(self):
         """Show user guide"""
         messagebox.showinfo("User Guide", "User guide will be available soon!")
@@ -330,3 +638,102 @@ class MainWindow:
             self.config.set('UI', 'window_height', height)
             
             self.root.quit()
+
+    def cut_at_current_frame(self, event=None):
+        """Cut video at current frame position"""
+        if not self.current_project:
+            messagebox.showwarning("Warning", "No video loaded")
+            return
+        
+        # Get current position from preview
+        current_frame = self.preview.current_frame
+        total_frames = self.preview.total_frames
+        fps = self.preview.fps
+        
+        # Calculate time in seconds
+        current_time = current_frame / fps
+        total_time = total_frames / fps
+        
+        # Check if we're at the beginning or end
+        if current_time <= 0:
+            messagebox.showinfo("Info", "Video is already at the beginning. Nothing to cut.")
+            return
+        
+        if current_time >= total_time:
+            messagebox.showinfo("Info", "Video is already at the end. Nothing to cut.")
+            return
+        
+        # Ask user which part to keep
+        from tkinter import messagebox
+        choice = messagebox.askyesnocancel(
+            "Cut Video", 
+            f"Cut video at {current_time:.1f}s ({current_frame} frames)\n\nKeep which part?\nYes = Keep first part (0s to {current_time:.1f}s)\nNo = Keep second part ({current_time:.1f}s to {total_time:.1f}s)\nCancel = Cancel operation"
+        )
+        
+        if choice is None:  # Cancel
+            return
+        
+        # Determine cut points
+        if choice:  # Keep first part
+            start_time = 0.0
+            end_time = current_time
+            part_name = "first"
+        else:  # Keep second part
+            start_time = current_time
+            end_time = total_time
+            part_name = "second"
+        
+        # Get output file path
+        from tkinter import filedialog
+        output_path = filedialog.asksaveasfilename(
+            title=f"Save {part_name.capitalize()} Part of Video",
+            defaultextension=".mp4",
+            filetypes=[("MP4 files", "*.mp4"), ("All files", "*.*")]
+        )
+        
+        if not output_path:
+            return
+        
+        # Process the cut
+        from src.core.video_processor import VideoProcessor
+        processor = VideoProcessor()
+        
+        # Show progress dialog
+        progress_window = tk.Toplevel(self.root)
+        progress_window.title("Cutting Video")
+        progress_window.geometry("400x200")
+        progress_window.transient(self.root)
+        progress_window.grab_set()
+        
+        # Center the progress window
+        progress_window.update_idletasks()
+        x = (progress_window.winfo_screenwidth() // 2) - (400 // 2)
+        y = (progress_window.winfo_screenheight() // 2) - (200 // 2)
+        progress_window.geometry(f"400x200+{x}+{y}")
+        
+        ttk.Label(progress_window, text=f"Cutting video from {start_time:.1f}s to {end_time:.1f}s...").pack(pady=20)
+        ttk.Label(progress_window, text="This may take a few moments depending on video size.").pack(pady=5)
+        
+        progress_bar = ttk.Progressbar(progress_window, mode='indeterminate')
+        progress_bar.pack(fill="x", padx=20, pady=10)
+        progress_bar.start()
+        
+        def process_cut():
+            try:
+                success = processor.cut_video(self.current_project, output_path, start_time, end_time)
+                progress_window.destroy()
+                
+                if success:
+                    messagebox.showinfo("Success", f"Video cut successfully!\n\nSaved to:\n{output_path}\n\nDuration: {end_time - start_time:.1f} seconds")
+                    self.update_status(f"Cut video saved: {output_path}")
+                else:
+                    messagebox.showerror("Error", "Failed to cut video. Please check:\n\n1. FFmpeg is installed and in PATH\n2. Video file is not corrupted\n3. You have write permissions to the output location")
+                    
+            except Exception as e:
+                progress_window.destroy()
+                messagebox.showerror("Error", f"Cut failed: {str(e)}\n\nPlease ensure FFmpeg is installed and the video file is valid.")
+        
+        # Run processing in background thread
+        import threading
+        thread = threading.Thread(target=process_cut, daemon=True)
+        thread.start()
